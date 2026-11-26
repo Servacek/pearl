@@ -18,7 +18,7 @@
 name = "Pearl"
 backend_name = "PearlOS"
 author = "Fi7iP"
-version = "Hotfix 3.2.2"
+version = "Update 3.2.3"
 description = [[
     “I'd been meaning to fix the place up for a while...” - Crabby Hermit
 ]]
@@ -685,6 +685,17 @@ configuration_options = {
             ENABLED = true,
             FREQUENCY = 30, -- In Minutes
             UPDATE_AFTER = 0, -- In Seconds, 0> if disabled, 0 for immeadiate updates
+        },
+        type = "table",
+    },
+
+    {
+        name = "MOD_VERSION_CHECKER",
+        default = {
+            ENABLED = true,
+            INITIAL_DELAY = 60, -- seconds (default according to the game)
+            CHECK_AFTER_MINUTES = 2, -- minutes (default according to the game)
+            UPDATE_AFTER = 0, -- seconds until server reboot, 0> if disabled, 0 for immeadiate updates
         },
         type = "table",
     },

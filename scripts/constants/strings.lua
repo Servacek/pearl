@@ -470,6 +470,7 @@ end
         AUTO_UPDATE_FIRST_DIS   = "Server's version is outdated, new players aren't able to connect.",
         AUTO_UPDATE_SECOND      = "Server will be automatically updated in 15 seconds.\nAll your progress will remain untouched. Don't forget to update your game as well :)",
         AUTO_UPDATE_START       = "Updating the server to version %s...",
+        MOD_AUTO_UPDATE_START   = "Rebooting the server to update outdated mods...",
 
         GAME_LOADED             = "Shard %s was loaded.",
         RESTART                 = "Restarting shard `%s`...",

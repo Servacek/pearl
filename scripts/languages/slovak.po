@@ -3868,6 +3868,11 @@ msgctxt "STRINGS.PEARL.LOGS.LOST_CONNECTION"
 msgid "> %s\nNext time this user joins the game, attempts will be made to fetch the crash logs."
 msgstr ""
 
+#. STRINGS.PEARL.LOGS.MOD_AUTO_UPDATE_START
+msgctxt "STRINGS.PEARL.LOGS.MOD_AUTO_UPDATE_START"
+msgid "Rebooting the server to update outdated mods..."
+msgstr ""
+
 #. STRINGS.PEARL.LOGS.PHASE
 msgctxt "STRINGS.PEARL.LOGS.PHASE"
 msgid "%s"

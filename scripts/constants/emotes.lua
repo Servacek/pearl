@@ -183,7 +183,7 @@ end
 function EMOJIS.EmojifyForGame(s)
     local animated_emojis = rawget(_G, "__MOD_ANIMATED_EMOJIS")
     local custom_discord_to_utf = animated_emojis and animated_emojis.EMOJIS
-                                  and animated_emojis.EMOJIS.DISCORD_TO_UTF_STR
+                                  and animated_emojis.EMOJIS.DISCORD_STR_TO_UTF
 
     return (s:gsub(PEARL.CONSTS.DISCORD_EMOJI_PATTERN, function(emoji)
                 return PEARL.EMOJIS.DISCORD_TO_UTF[emoji]

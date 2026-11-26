@@ -392,10 +392,10 @@ end
 
 --- Overrides a global from the main game's environment.
 --- Use with care.
---- @return nil
+--- @return boolean
 function PEARL.OverrideGlobalVariable(name, value, optional)
-    PEARL.OverrideVariable(name, value, _G, optional)
-    PEARL.OverrideVariable(name, value, PEARL.ENV, optional)
+    return PEARL.OverrideVariable(name, value, _G, optional) ~= nil and
+           PEARL.OverrideVariable(name, value, PEARL.ENV, optional) ~= nil or false
 end
 
 --- @return any origin, any new
