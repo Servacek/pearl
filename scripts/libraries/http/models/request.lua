@@ -144,7 +144,7 @@ Request.GENERIC_CODES = {
 -------------------------------------
 
 function Request:__tostring()
-    return string.format("Request(%s)", tostring(self.host))
+    return string.format("Request[%s](%s, %s)", tostring(self.method), tostring(self.host), tostring(self.url))
 end
 
 -------------------------------------
