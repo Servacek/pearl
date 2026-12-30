@@ -68,13 +68,10 @@ DB = Library(DB)
 -- [[ Getters ]]
 ------------------------------------------
 
--- Currently we determine this by checking if "lastseentime" is nil,
--- since lastseentime is asigned after the first leave.
--- WARNING: Prefer to use ServerNetwork:IsClientFirstTimeOnServer
--- since this lasts only for 5 seconds after the player joins.
+-- A missing lastseentime means the player has not left or been saved before.
 function DB:FirstTimeJoined(userid)
     local record = self:GetRecordFor(userid)
-    return record and (record.lastseentime == nil or record.lastseentime >= os.time() - 10)
+    return record and record.lastseentime == nil
 end
 
 --- @TODO: add these to some separate lib
