@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -412,7 +412,7 @@ end
 function Request:_DecodeResponse(rstr)
     local decoded, datatbl = pcall(json.decode, rstr)
     if not decoded then
-        PEARL.error("Failed to decode the request's response!", string.raw(tostring(rstr)))
+        PEARL.error("Failed to decode the request's response!", string.raw(tostring(rstr)), tostring(self))
     end
 
     return type(datatbl) == "table" and datatbl or {}

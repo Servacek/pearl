@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -127,6 +127,24 @@ local function has_task(task)
     return task_count > 0 and table_contains(tasks, task)
 end
 
+local function remove_task(task)
+    if task_count < 1 then
+        return false
+    end
+
+    for i = 1, task_count do
+        if tasks[i] == task then
+            table_remove(tasks, i)
+            task_count = task_count - 1
+            task._remove = false
+            return true
+        end
+    end
+
+    task._remove = false
+    return false
+end
+
 --- @param time integer Time from now in seconds.
 --- @param fn function The callback that should be called after 'time'.
 --- @param limit integer? The maximum number of times this task should be executed.
@@ -196,6 +214,7 @@ local function create_task(time, fn, limit, initialdelay, id, ...)
             return PEARL.warn("This task doesn't support restarting...")
         end
 
+        self._remove = false
         self.running = true
 
         if not has_task(self) then
@@ -264,9 +283,14 @@ local function create_task(time, fn, limit, initialdelay, id, ...)
         -- Our reference to the task should be removed soon, but we assume
         -- that there is a reference kept somewhere in the usage code.
         self.running = false
+        self._remove = true
 
         -- Make sure this task is on the start.
         self:setexttime(math.huge)
+
+        if not looping then
+            remove_task(self)
+        end
     end
 
     function task:tostring()
@@ -356,7 +380,7 @@ local function OnWallUpdate()
         end
 
         -- Check the limit after we have called the task since it can change during the call.
-        if task._limit ~= nil and task._limit <= 0 then
+        if task._remove == true or (task._limit ~= nil and task._limit <= 0) then
             -- Using regular removing instead of just nilling the values
             -- just to be safe. This should be the end of the task list 99% of time.
             table_remove(tasks, i)

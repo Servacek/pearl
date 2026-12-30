@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -107,34 +107,45 @@ end
 --------------------------------
 
 function Memory:OnSave()
-    return {
-        data = self.data,
-        ttls = self.ttls,
+    local has_data = self.data ~= nil and next(self.data) ~= nil
+    local has_ttls = self.ttls ~= nil and next(self.ttls) ~= nil
 
-        -- Custom flag to ensure this component
-        add_component_if_missing = true,
+    if not has_data and not has_ttls then
+        return nil
+    end
+
+    return {
+        -- Explicitly marking as false, so we make worlds loadable even
+        -- on servers where this mod isn't installed.
+        add_component_if_missing = false,
+        data = self.data,
+        ttls = self.ttls
     }
 end
 
 function Memory:OnLoad(data)
     self.data = data.data
     self.ttls = data.ttls
+
+    if self.ttls and next(self.ttls) ~= nil then
+        self.inst:StartUpdatingComponent(self) -- Resume the countdown
+    end
 end
 
 function Memory:OnUpdate(dt)
-    if not self.ttls then
-        return
-    end
+    if self.ttls then
+        for name, ttl in pairs(self.ttls) do
+            local remaining = ttl - dt
 
-    for name, ttl in pairs(self.ttls) do
-        if ttl <= 0 then
-            self.ttls[name] = nil
-        else
-            self.ttls[name] = ttl - dt
+            if remaining > 0 then
+                self.ttls[name] = remaining
+            else
+                self:Remove(name) -- Deletes both the value and the timer
+            end
         end
     end
 
-    if table.empty(self.ttls) then
+    if not self.ttls or next(self.ttls) == nil then
         self.inst:StopUpdatingComponent(self)
     end
 end

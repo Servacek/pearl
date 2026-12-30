@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -105,7 +105,12 @@ local CLIENT_RPCS = {
 --- That means, they should be trusted and we do not need to add any additional checks.
 local SHARD_RPCS = {
     ShardResponse = function(shardid, id, response)
-        PEARL.EventProcessor:HandleEvent("shardresponse_"..tostring(id), response)
+        local success, result = pcall(json.decode, response)
+        if success and type(result) == "table" then
+            PEARL.EventProcessor:HandleEvent("shardresponse_"..tostring(id), result)
+        else
+            PEARL.EventProcessor:HandleEvent("shardresponse_"..tostring(id), {false})
+        end
     end,
 
     -- Used by the VersionChecker for shutting down secondary shards
@@ -139,11 +144,10 @@ local SHARD_RPCS = {
             end
 
             if id ~= nil then
-                local response
-                if result and #result > 0 then
-                    response = pcall(json.decode, result)
+                local encoded_success, response = pcall(json.encode, result)
+                if not encoded_success then
+                    response = json.encode({false, "Failed to encode shard response"})
                 end
-
                 PEARL.SendRPCToShard(PEARL.RPC.ShardResponse, shardid, id, response)
             end
         end)

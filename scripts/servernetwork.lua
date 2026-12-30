@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -172,8 +172,13 @@ function ServerNetwork:SendLuaToShard(shardid, lua_str, cb, timeout)
         id = lua_command_id
 
         local eventname = "shardresponse_"..tostring(id)
-        PEARL.EventProcessor:AddSafeOneTimeHandler(eventname, function(success, response)
-            cb(success, PEARL.unpack(response))
+        PEARL.EventProcessor:AddSafeOneTimeHandler(eventname, function(response)
+            respond = true
+            if type(response) ~= "table" then
+                cb(false)
+            else
+                cb(response[1] == true, PEARL.unpack(response, 2))
+            end
         end)
     end
 

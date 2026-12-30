@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -11,8 +11,8 @@
 --]==]====================================================]]
 
 
-local Library = require("models/library")
-local Message = require("libraries/discordapi/models/message")
+local Library = PEARL.loadfile("models/library")
+local Message = PEARL.loadfile("libraries/discordapi/models/message")
 
 --------------------------------
 -- [[ Constants ]]
@@ -20,6 +20,7 @@ local Message = require("libraries/discordapi/models/message")
 
 local REQUEST_TIMEOUT = 10
 local RETRY_SECONDS = 600
+local DEFAULT_RETRY_AFTER = 5
 
 local ENDPOINTS = {
     W_MESSAGE = "/messages/%s"
@@ -33,10 +34,13 @@ local WEBHOOK_ACTIONS = {
     GET    = 4,
 }
 
+-- The proxy is optional, so it may not exist at all.
+local PROXY_METHODS = PEARL.HTTPClient.proxy and PEARL.HTTPClient.proxy.METHODS or {}
+
 local WEBHOOK_ACTION_METHODS = {
     [WEBHOOK_ACTIONS.POST]      = PEARL.HTTPClient.METHODS.POST,
-    [WEBHOOK_ACTIONS.DELETE]    = PEARL.HTTPClient.proxy.METHODS.DELETE,
-    [WEBHOOK_ACTIONS.EDIT]      = PEARL.HTTPClient.proxy.METHODS.PATCH,
+    [WEBHOOK_ACTIONS.DELETE]    = PROXY_METHODS.DELETE,
+    [WEBHOOK_ACTIONS.EDIT]      = PROXY_METHODS.PATCH,
 
     [WEBHOOK_ACTIONS.GET]      = PEARL.HTTPClient.METHODS.GET,
 }
@@ -80,17 +84,32 @@ RestAPI.STATUS_CODES = {
 -- [[ Local Functions ]]
 --------------------------------
 
+--- Hides the secret token of a webhook url, so it can be logged.
+local function _RedactURL(url)
+    return (tostring(url):gsub("(/webhooks/%d+/)[^/?]+", "%1<redacted>"))
+end
+
+--- Seconds to wait as requested by a rate limit response.
+local function _GetRetryAfter(response)
+    if type(response) == "string" then
+        local success, decoded = pcall(json.decode, response)
+        response = success and decoded or nil
+    end
+
+    local retry_after = type(response) == "table" and tonumber(response.retry_after)
+
+    return math.ceil(retry_after or DEFAULT_RETRY_AFTER)
+end
+
 local function _OnErrorStatusCode(response, request)
     -- Handle rate limits first
     if request.code == RestAPI.STATUS_CODES.TOO_MANY_REQUESTS then
         -- WallScheduler doesn't support floats with the current precision.
-        return RestAPI:RateLimitForTime(
-            response and math.ceil(tonumber(response.retry_after or 1) or 1) or nil
-        )
+        return RestAPI:RateLimitForTime(_GetRetryAfter(response))
     end
 
     if request.code == RestAPI.STATUS_CODES.NOT_FOUND then
-        PEARL.error("Invalid endpoint url.", request.url)
+        PEARL.error("Invalid endpoint url.", _RedactURL(request.url))
 
         return
     end
@@ -103,7 +122,7 @@ local function _OnErrorStatusCode(response, request)
         return
     end
 
-    if request.code > 500 then
+    if request.code >= 500 then
         PEARL.error("Server failed to proccess the request.")
         return
     end
@@ -177,8 +196,15 @@ function RestAPI:DoWebhookMessageAction(wurl, message_id, action, message)
         return
     end
 
-    if message and Message.is_instance(message) and message:IsValid() then
-        PEARL.error("Attempted to", WEBHOOK_ACTION_METHODS[action], "an invalid message!")
+    -- Without an id, these would target (and could delete) the webhook itself.
+    if action ~= WEBHOOK_ACTIONS.POST and (type(message_id) ~= "string" or message_id == "") then
+        PEARL.error("Missing message id for webhook message action!")
+        return
+    end
+
+    if message and not (Message.is_instance(message) and message:IsValid()) then
+        print("INSTANCE:", Message.is_instance(message), "VALID:", message:IsValid())
+        PEARL.error("Attempted to", WEBHOOK_ACTION_METHODS[action], "an invalid message!", message)
         return
     end
 
@@ -270,6 +296,12 @@ function RestAPI:RateLimitForTime(seconds)
     else
         -- When seconds are nil, keep the webhook disabled (so it's permanent)
         PEARL.info("Disabling...")
+
+        -- A pending rate limit task must not enable the API again.
+        if self._rate_limit_task then
+            self._rate_limit_task:cancel()
+            self._rate_limit_task = nil
+        end
     end
 end
 

@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -34,9 +34,9 @@ local START_INDEX_LAST = 0
 
 --- @class Queue
 local Queue = Class(function(self, max_size)
-    self._max_size   = max_size or -1
+    self._max_size = type(max_size) == "number" and max_size >= 0 and max_size or -1
 
-    self._list       = table_create(max_size)
+    self._list       = self._max_size >= 0 and table_create(self._max_size) or {}
     self._list.n     = 0
     self._list.first = START_INDEX_FIRST
     self._list.last  = START_INDEX_LAST
@@ -51,7 +51,7 @@ function Queue:empty()
 end
 
 function Queue:full()
-    return self._list.n >= self._max_size
+    return self._max_size >= 0 and self._list.n >= self._max_size
 end
 
 function Queue:len()
@@ -75,7 +75,7 @@ end
 --- @return boolean success Whether it was possible to push the value to the queue or not.
 function Queue:push(val)
     -- If the queue is too big
-    if self._list.n >= self._max_size then
+    if self:full() then
         return false
     end
 

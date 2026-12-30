@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -144,22 +144,29 @@ PEARL.AddWorldPostInit(function(world)
             PEARL.ServerNetwork:OnClientAuthenticationComplete(data.userid)
         end
 
-        PEARL.EventProcessor:HandleEvent("ms_clientauthenticationcomplete", data.userid)
+        PEARL.EventProcessor:HandleEvent(
+            "ms_clientauthenticationcomplete",
+            data and data.userid or nil
+        )
     end)
 
     -- Called everytime even when banned but with no info.
     world:SafeListenForEvent("ms_clientdisconnected", function(self, data)
-        PEARL.debug("ClientOnDisconnects", data.userid, data.expected)
-
         if not data or not data.userid then
             return
         end
+
+        PEARL.debug("ClientOnDisconnects", data.userid, data.expected)
 
         PEARL.ServerNetwork:OnClientDisconnectedLocally(data.userid)
         PEARL.EventProcessor:HandleEvent("ms_clientdisconnected", data.userid, data.expected)
     end)
 
     world:SafeListenForEvent("invalidrpc", function(self, data)
+        if type(data) ~= "table" or type(data.rpc_name) ~= "string" or type(data.userid) ~= "string" then
+            return
+        end
+
         PEARL.ServerNetwork:OnInvalidRPCFromClient(data.rpc_name, data.userid)
     end)
 
@@ -179,7 +186,7 @@ PEARL.AddWorldPostInit(function(world)
 
     -- Mod Events
     world:ListenForModEvent("clientconnectionclosed", function(self, data)
-        if not data and not data.userid then
+        if type(data) ~= "table" or type(data.userid) ~= "string" then
             return
         end
 

@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -66,14 +66,18 @@ end
 --------------------------------
 
 function Built:OnSave()
+    if self.doer == nil and self.ingredients == nil then
+        return nil
+    end
+
     PEARL.debug("Built:OnSave", self.doer)
 
     return {
-        doer = self.doer:GetData(),
+        -- Explicitly marking as false, so we make worlds loadable even
+        -- on servers where this mod isn't installed.
+        add_component_if_missing = false,
+        doer = self.doer and { userid = self.doer.userid, name = self.doer.name } or nil,
         ingredients = self.ingredients,
-
-        -- Custom flag to ensure this component
-        add_component_if_missing = true,
     }
 end
 

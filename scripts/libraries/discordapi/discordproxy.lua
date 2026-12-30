@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -45,8 +45,6 @@ local FETCH_RETRY_CODES = {
     [200] = true, -- Success status code but not all data were sent - server hang up the connection
 }
 
-local EVENTS_POST_BUFFER_TIMEOUT = 1
-
 --------------------------------
 -- [[ Class Declaration ]]
 --------------------------------
@@ -64,17 +62,13 @@ local DiscordProxy = {
     --- @type Request?
     input_request = nil,
     --- @type integer
-    input_request_generation = 0,
-
-    post_events_task = nil,
+    input_request_generation = 0, -- Bumped to invalidate callbacks of older sessions.
 
     --- @type table<string, table<string, any>?>
     events = {
         player = nil,
         shard = nil,
     },
-    --- @type integer
-    events_version = 0,
     --- @type table
     response_cache = {},
 
@@ -111,19 +105,23 @@ DiscordProxy.RESPONSE_TYPE = {
 --------------------------------
 
 function DiscordProxy:IsFailed()
-    return self.state == DiscordProxy.STATE.FAILED
+    return self.state == STATE.FAILED
 end
 
 function DiscordProxy:IsStopped()
-    return self.state == DiscordProxy.STATE.STOPPED
+    return self.state == STATE.STOPPED
 end
 
 function DiscordProxy:IsRunning()
-    return self.state == DiscordProxy.STATE.RUNNING
+    return self.state == STATE.RUNNING
+end
+
+function DiscordProxy:IsConnecting()
+    return self.state == STATE.CONNECTING
 end
 
 function DiscordProxy:IsFetching()
-    return self.fetch_task and self.fetch_task.running == true
+    return self.fetch_task ~= nil and self.fetch_task.running == true
 end
 
 function DiscordProxy:HasAnyCommandResponses()
@@ -137,10 +135,7 @@ end
 function DiscordProxy:GetPlayerAutocompleteData()
     local players
     for _, client in pairs(PEARL.ServerNetwork:GetConnectedClients()) do
-        if not players then
-            players = {}
-        end
-
+        players = players or {}
         players[client.userid] = client.name
     end
 
@@ -150,18 +145,15 @@ end
 function DiscordProxy:GetShardAutocompleteData()
     local shards
     for _, shardid in pairs(PEARL.ServerNetwork:GetConnectedShardIDs()) do
-        if not shards then
-            shards = {}
-        end
-
+        shards = shards or {}
         shards[shardid] = PEARL.GetShardFancyNameByID(shardid)
     end
 
     return shards
 end
 
-function DiscordProxy:IsProcessing(type)
-    return self.processingtype == type
+function DiscordProxy:IsProcessing(processing_type)
+    return self.processingtype == processing_type
 end
 
 --------------------------------
@@ -169,7 +161,7 @@ end
 --------------------------------
 
 function DiscordProxy:SetState(state)
-    if not table.contains(DiscordProxy.STATE, state) then
+    if not table.contains(STATE, state) then
         return PEARL.error("Attempted to set an invalid state for discord proxy.")
     end
 
@@ -187,11 +179,12 @@ end
 --------------------------------
 
 local function OnProxyUnreachable()
-    if DiscordProxy:GetState() == DiscordProxy.STATE.FAILED then
+    if DiscordProxy:IsFailed() then
         return
     end
 
-    DiscordProxy:SetState(DiscordProxy.STATE.FAILED)
+    DiscordProxy:CancelFetchTask()
+    DiscordProxy:SetState(STATE.FAILED)
 
     PEARL.EventProcessor:HandleEvent("proxy_server_unreachable")
 end
@@ -210,15 +203,32 @@ local function IsCurrentInputRequest(request, generation)
         and DiscordProxy.input_request_generation == generation
 end
 
-local function OnInputFetchingSuccessed(data, request, generation, events_version)
+-- Remove only the events which were delivered, keep the ones replaced in the meantime.
+local function CleanupSentEvents(sent_events)
+    for category, event in pairs(sent_events) do
+        if DiscordProxy.events[category] == event then
+            DiscordProxy.events[category] = nil
+        end
+    end
+end
+
+local function OnInputFetchingSucceeded(data, request, generation, sent_events)
     if not IsCurrentInputRequest(request, generation) then
         return
     end
 
     FinishInputRequest(request)
 
-    if events_version and DiscordProxy.events_version == events_version then
-        DiscordProxy:CleanupEvents()
+    if sent_events then
+        CleanupSentEvents(sent_events)
+    end
+
+    -- Must happen before posting, events are only posted while running.
+    DiscordProxy:SetState(STATE.RUNNING)
+
+    -- A state change handler may have stopped or restarted the session.
+    if DiscordProxy.input_request_generation ~= generation then
+        return
     end
 
     if not table.empty(DiscordProxy.events) then
@@ -227,17 +237,13 @@ local function OnInputFetchingSuccessed(data, request, generation, events_versio
         DiscordProxy:RestartFetchTask()
     end
 
-    if DiscordProxy.state ~= DiscordProxy.STATE.RUNNING then
-        DiscordProxy:SetState(DiscordProxy.STATE.RUNNING)
-    end
-
     if type(data) == "table" then
         PEARL.EventProcessor:HandleEvent("proxy_fetching_done", data)
     end
 end
 
 local function OnFetchingFailed(response, request, generation)
-    if generation and not IsCurrentInputRequest(request, generation) then
+    if not IsCurrentInputRequest(request, generation) then
         return
     end
 
@@ -251,24 +257,40 @@ local function OnFetchingFailed(response, request, generation)
         return OnProxyUnreachable()
     end
 
-    DiscordProxy:SetState(DiscordProxy.STATE.CONNECTING)
+    DiscordProxy:SetState(STATE.CONNECTING)
 end
 
-local function OnProxyInternalError(...)
+local function OnProxyInternalError(response, request, generation)
+    if not IsCurrentInputRequest(request, generation) then
+        return
+    end
+
     PEARL.EventProcessor:HandleEvent("proxy_server_error")
 
-    OnFetchingFailed(...)
+    OnFetchingFailed(response, request, generation)
 end
 
 local function OnSessionStarted(data)
-    DiscordProxy:SetState(DiscordProxy.STATE.RUNNING)
+    DiscordProxy:SetState(STATE.RUNNING)
 
     PEARL.info("The input proxy session has successfully started!")
     PEARL.EventProcessor:HandleEvent("proxy_server_start")
 
-    DiscordProxy:RestartFetchTask()
+    -- A handler may have stopped the session again.
+    if not DiscordProxy:IsRunning() then
+        return
+    end
 
-    if data.command_version ~= UserCommands.VERSION or data.mod_version ~= PEARL.VERSION then
+    if not table.empty(DiscordProxy.events) then
+        DiscordProxy:PostEvents()
+    else
+        DiscordProxy:RestartFetchTask()
+    end
+
+    if type(data) ~= "table"
+        or data.command_version ~= UserCommands.VERSION
+        or data.mod_version ~= PEARL.VERSION
+    then
         DiscordProxy:SyncCommands()
     end
 end
@@ -280,7 +302,7 @@ local function OnSessionStartFailed(response, request)
     end
 end
 
-local function OnProxyReceviedResponse()
+local function OnProxyReceivedResponse()
     PEARL.info("Proxy server has successfully received our command response.")
 end
 
@@ -296,18 +318,15 @@ local function OnFetchInput()
     end
 
     DiscordProxy.fetch_last_start_time = walltime() or 0
-    if DiscordProxy.fetch_task and DiscordProxy.fetch_task.running then
+    if DiscordProxy:IsFetching() then
         DiscordProxy.fetch_task:stop() -- Stop until fetching is done - implementing a serial periodic task.
     end
 
+    local generation = DiscordProxy.input_request_generation
     DiscordProxy:SendFetchRequest(
-        PEARL.HTTPClient:GET(DiscordProxy.URL.INPUT,
+        PEARL.HTTPClient:GET(URL.INPUT,
             function(data, request)
-                OnInputFetchingSuccessed(
-                    data,
-                    request,
-                    DiscordProxy.input_request_generation
-                )
+                OnInputFetchingSucceeded(data, request, generation)
             end,
             PEARL.CONFIG.DISCORD.PROXY.FETCH_TIMEOUT
         )
@@ -326,10 +345,10 @@ function DiscordProxy:PostMessage(message, channelid)
     }):SetDecodeResponse(false):Send()
 end
 
-function DiscordProxy:StartProcessingData(type)
-    PEARL.debug("DiscordProxy:StartProcessingData", type)
+function DiscordProxy:StartProcessingData(processing_type)
+    PEARL.debug("DiscordProxy:StartProcessingData", processing_type)
 
-    self.processingtype = type
+    self.processingtype = processing_type
 end
 
 function DiscordProxy:StopProcessing()
@@ -346,38 +365,32 @@ function DiscordProxy:CreateEvent(name, ...)
 end
 
 function DiscordProxy:PostEvents()
-    if self.input_request then
+    if self.input_request or not self:IsRunning() then
         return
     end
 
-    local events_version = self.events_version
+    -- Snapshot, so retries send the same data and we know what was delivered.
+    local sent_events = {}
+    for category, event in pairs(self.events) do
+        sent_events[category] = event
+    end
+
+    local generation = self.input_request_generation
     self:SendFetchRequest(
-        PEARL.HTTPClient:POST(self.URL.INPUT,
+        PEARL.HTTPClient:POST(URL.INPUT,
             function(data, request)
-                OnInputFetchingSuccessed(
-                    data,
-                    request,
-                    self.input_request_generation,
-                    events_version
-                )
+                OnInputFetchingSucceeded(data, request, generation, sent_events)
             end,
-            self.events,
+            sent_events,
             PEARL.CONFIG.DISCORD.PROXY.FETCH_TIMEOUT
-        )
+        ),
+        sent_events
     )
 end
 
 function DiscordProxy:SetEventData(category, data)
     self.events[category] = data
-    self.events_version = self.events_version + 1
-
-    if table.empty(self.events) == false then
-        -- self.post_events_task = PEARL.WallScheduler:ExecuteInTime(EVENTS_POST_BUFFER_TIMEOUT, function()
-            self:PostEvents()
-
-            -- self.post_events_task = nil
-        -- end)
-    end
+    self:PostEvents()
 end
 
 function DiscordProxy:AddPlayerEvent(name, ...)
@@ -405,36 +418,53 @@ function DiscordProxy:CleanupResponseCache()
 end
 
 function DiscordProxy:StartSession(retries)
-    if self:IsRunning() then
-        PEARL.error("Discord proxy session already running!")
+    if self:IsRunning() or self:IsConnecting() then
+        PEARL.error("Discord proxy session already running or starting!")
         return
     end
 
     PEARL.info("Sending start session request to input proxy server...")
 
-    PEARL.HTTPClient:POST(DiscordProxy.URL.SESSION, OnSessionStarted, {
-        -- Keep our data in sync from the start.
-        players = DiscordProxy:GetPlayerAutocompleteData(),
-        shards  = DiscordProxy:GetShardAutocompleteData(),
-        running = true,
+    self.input_request_generation = self.input_request_generation + 1
+    local generation = self.input_request_generation
 
-        config = {
-            messages = PEARL.CONFIG.DISCORD.PROXY.CHAT_ENABLED,
-            commands = PEARL.CONFIG.DISCORD.PROXY.COMMANDS_ENABLED,
-            period   = PEARL.CONFIG.DISCORD.PROXY.SYNC_INTERVAL,
-            timeout  = PEARL.CONFIG.DISCORD.PROXY.FETCH_TIMEOUT,
-        },
-    })
-    :AddOnError(OnSessionStartFailed)
-    :SetTimeBetweenRetries(PEARL.CONFIG.DISCORD.PROXY.TIME_BETWEEN_START_SESSION_RETRIES)
-    :SetMaxRetries(retries or PEARL.CONFIG.DISCORD.PROXY.START_SESSION_RETRIES)
-    :Send()
+    -- The full sync below supersedes anything queued before.
+    self:CleanupEvents()
 
-    self:SetState(DiscordProxy.STATE.CONNECTING)
+    local request = PEARL.HTTPClient:POST(URL.SESSION,
+        function(data)
+            if self.input_request_generation == generation then
+                OnSessionStarted(data)
+            end
+        end,
+        {
+            -- Keep our data in sync from the start.
+            players = self:GetPlayerAutocompleteData(),
+            shards  = self:GetShardAutocompleteData(),
+            running = true,
+
+            config = {
+                messages = PEARL.CONFIG.DISCORD.PROXY.CHAT_ENABLED,
+                commands = PEARL.CONFIG.DISCORD.PROXY.COMMANDS_ENABLED,
+                period   = PEARL.CONFIG.DISCORD.PROXY.SYNC_INTERVAL,
+                timeout  = PEARL.CONFIG.DISCORD.PROXY.FETCH_TIMEOUT,
+            },
+        })
+        :AddOnError(function(response, failed_request)
+            if self.input_request_generation == generation then
+                OnSessionStartFailed(response, failed_request)
+            end
+        end)
+        :SetTimeBetweenRetries(PEARL.CONFIG.DISCORD.PROXY.TIME_BETWEEN_START_SESSION_RETRIES)
+        :SetMaxRetries(retries or PEARL.CONFIG.DISCORD.PROXY.START_SESSION_RETRIES)
+
+    -- Set the state first, a callback may fire from within Send.
+    self:SetState(STATE.CONNECTING)
+    request:Send()
 end
 
 function DiscordProxy:StopSession()
-    if not self:IsRunning() then
+    if not (self:IsRunning() or self:IsConnecting()) then
         PEARL.error("Attempted to stop a non-running discord proxy session!")
         return
     end
@@ -444,10 +474,11 @@ function DiscordProxy:StopSession()
     self:CancelFetchTask()
     self.input_request_generation = self.input_request_generation + 1
     self.input_request = nil
-    self:SetState(DiscordProxy.STATE.STOPPED)
+    self:CleanupEvents()
+    self:SetState(STATE.STOPPED)
 
     -- We do not care about the response at this point
-    PEARL.HTTPClient:POST(DiscordProxy.URL.SESSION, nil, {
+    PEARL.HTTPClient:POST(URL.SESSION, nil, {
         running = false
     })
     :SetDecodeResponse(false)
@@ -463,13 +494,14 @@ function DiscordProxy:RestartSession(retries)
     self:CancelFetchTask()
     self.input_request_generation = self.input_request_generation + 1
     self.input_request = nil
-    self:SetState(DiscordProxy.STATE.STOPPED)
+    self:SetState(STATE.STOPPED)
 
     self:StartSession(retries)
 end
 
 --- @param request Request
-function DiscordProxy:SendFetchRequest(request)
+--- @param sent_events table?
+function DiscordProxy:SendFetchRequest(request, sent_events)
     if self.input_request then
         return PEARL.error("Attempted to start an overlapping input proxy request!")
     end
@@ -486,14 +518,12 @@ function DiscordProxy:SendFetchRequest(request)
             OnFetchingFailed(response, failed_request, generation)
         end)
         :AddStatusCodeHandle(500, function(response, failed_request)
-            if IsCurrentInputRequest(failed_request, generation) then
-                PEARL.EventProcessor:HandleEvent("proxy_server_error")
-                OnFetchingFailed(response, failed_request, generation)
-            end
+            OnProxyInternalError(response, failed_request, generation)
         end)
         :AddStatusCodeHandle(204, function(response, completed_request)
-            OnInputFetchingSuccessed(nil, completed_request, generation)
-        end) -- Ignore empty responses
+            -- Ignore empty responses, but posted events were still delivered.
+            OnInputFetchingSucceeded(nil, completed_request, generation, sent_events)
+        end)
         :AddStatusCodeHandle(202, function(response, completed_request)
             if not IsCurrentInputRequest(completed_request, generation) then
                 return
@@ -501,8 +531,9 @@ function DiscordProxy:SendFetchRequest(request)
 
             FinishInputRequest(completed_request)
             PEARL.info("Received request to restart the session from proxy server.")
-            DiscordProxy:RestartSession()
+            self:RestartSession()
         end)
+
     local _, sent = request:Send()
     if not sent and self.input_request == request then
         FinishInputRequest(request)
@@ -512,28 +543,26 @@ end
 
 function DiscordProxy:SendCachedCommandResponses()
     PEARL.info("Sending command response to server.")
-    PEARL.HTTPClient:POST(DiscordProxy.URL.OUTPUT, OnProxyReceviedResponse, self.response_cache)
+
+    -- Hand the table over to the request, clearing it could empty a retried body.
+    local responses = self.response_cache
+    self.response_cache = {}
+
+    PEARL.HTTPClient:POST(URL.OUTPUT, OnProxyReceivedResponse, responses)
         :SetDecodeResponse(false)
         :AddOnError(OnProxyResponseFailed)
         :Send()
-
-    self:CleanupResponseCache()
 end
 
 --- @param commandid string
 --- @param response Message|table
 function DiscordProxy:SendCommandResponse(commandid, response)
-    PEARL.debug("DiscordProxy:SendCommandResponse", self, response)
+    PEARL.debug("DiscordProxy:SendCommandResponse", commandid, response)
     if type(response) ~= "table" then
         return PEARL.error("Attempted to respond with an invalid message!", response)
     end
 
-    local data = response
-    if type(response) == "table" and response.ToTable then
-        data = response:ToTable()
-    end
-
-    self:AddCommandResponse(commandid, data)
+    self:AddCommandResponse(commandid, response.ToTable and response:ToTable() or response)
 
     -- If we are not processing any commands and there are some responses, send them immediately.
     if not self:IsProcessing(self.PROCESSING_TYPE.COMMANDS) and self:HasAnyCommandResponses() then
@@ -556,7 +585,7 @@ function DiscordProxy:SyncCommands()
     end
 
     -- We do not care about the response at this point
-    return (PEARL.HTTPClient:POST(DiscordProxy.URL.COMMANDS, function()
+    return (PEARL.HTTPClient:POST(URL.COMMANDS, function()
         PEARL.info("Commands successfully synchronized!")
     end, sync_data)
         :SetDecodeResponse(false)
@@ -572,14 +601,14 @@ function DiscordProxy:CancelFetchTask()
 end
 
 function DiscordProxy:RestartFetchTask()
-    local time_until_next_fetch = MIN_FETCH_PERIOD - ((walltime() or 0) - DiscordProxy.fetch_last_start_time)
+    local time_until_next_fetch = MIN_FETCH_PERIOD - ((walltime() or 0) - self.fetch_last_start_time)
     PEARL.debug("DiscordProxy:RestartFetchTask", time_until_next_fetch)
-    if self.fetch_task and self.fetch_task:runnable() and time_until_next_fetch and time_until_next_fetch <= 0 then -- It's time already!
+    if self.fetch_task and self.fetch_task:runnable() and time_until_next_fetch <= 0 then -- It's time already!
         self.fetch_task:run()
         return
     end
 
-    local period = math.min(time_until_next_fetch or MIN_FETCH_PERIOD, MIN_FETCH_PERIOD)
+    local period = math.max(0, math.min(time_until_next_fetch, MIN_FETCH_PERIOD))
     if self.fetch_task then
         PEARL.debug("Restarting the fetching task...")
 

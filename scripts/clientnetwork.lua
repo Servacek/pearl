@@ -2,7 +2,7 @@
     The 'Pearl' - modification software for
     the game 'Don't Starve Together' by Klei Entertainment.
 
-    Copyright (c) 2023-2024 Fi7iP
+    Copyright (c) 2023-2027 Fi7iP
     All rights reserved.
 
     This file is part of the 'Pearl' software shared under
@@ -21,6 +21,13 @@ local TIMEOUT = 60 -- seconds
 local DEFERANT = {
     VERIFICATION    = "verification",
     DISCONNECT      = "disconnect",
+}
+
+-- Who caused the disconnection.
+local CAUSE = {
+    GAME    = "game",
+    MOD     = "mod",
+    SERVER  = "server",
 }
 
 --- @type table<string, number>
@@ -48,19 +55,19 @@ end)
 
 local _OnNetworkDisconnect = PEARL.GetGlobal("OnNetworkDisconnect")
 
-local _disconnection_notified = false
-local _disconnect_data = {}
+-- Has the server let us in?
+local _allowed = false
+
+-- nil while connected, one of CAUSE otherwise.
 --- @type string?
-local _disconnect_reason = nil
-local _disconnected = false
-local _disconnected_by_server = false
-local _force_disconnected = false
-local _connection_allowed = false
+local _cause = nil
+
+-- The disconnection to show to the user.
+--- @type { reason: string?, args: table, shown: boolean }?
+local _notice = nil
 
 --- @type table
 local _connection_output_data = {}
-
-local _hasrecord = false
 
 --- @type Task?
 local _timeout_task = nil
@@ -77,9 +84,22 @@ local ClientNetwork = {}
 ----------------------------------
 
 local function OnSelfDisconnected(reason)
-    return PEARL.SendRawRPCToServer(
-        PEARL.RPC.ClientDisconnected, reason, _force_disconnected
-    )
+    local forced = _cause == CAUSE.MOD or _cause == CAUSE.SERVER
+    return PEARL.SendRawRPCToServer(PEARL.RPC.ClientDisconnected, reason, forced)
+end
+
+-- Only the first reason is kept, unless a later one has a higher priority.
+local function SetNotice(reason, ...)
+    if _notice then
+        local old_priority = tonumber(DISCONNECT_REASON_PRIORITIES[_notice.reason]) or 0
+        local new_priority = tonumber(DISCONNECT_REASON_PRIORITIES[reason]) or 0
+        if new_priority <= old_priority then
+            return false
+        end
+    end
+
+    _notice = { reason = reason, args = { reason, ... }, shown = false }
+    return true
 end
 
 ----------------------------------
@@ -93,8 +113,7 @@ function ClientNetwork:Disconnect(reason, from_server, immediate, reason_title)
         return PEARL.debug("Already disconnected...")
     end
 
-    _disconnected_by_server = from_server == true or false
-    _force_disconnected = true
+    _cause = from_server == true and CAUSE.SERVER or CAUSE.MOD
 
     if not self:HasSentCFD() then
         -- In case we have been disconnected for invalid mods
@@ -130,10 +149,10 @@ function ClientNetwork:SendPlayerReportToServer(message, ...)
 end
 
 --- @param traceback string?
---- @param catched boolean?
---- @param afflicter_modname strimg?
-function ClientNetwork:SendErrorTracebackToServer(traceback, catched, afflicter_modname)
-    PEARL.SendErrorTracebackToServer(traceback, catched, afflicter_modname)
+--- @param caught boolean?
+--- @param afflicter_modname string?
+function ClientNetwork:SendErrorTracebackToServer(traceback, caught, afflicter_modname)
+    PEARL.SendErrorTracebackToServer(traceback, caught, afflicter_modname)
 end
 
 --- CFD = Connection Filter Data = Client Filter Data
@@ -160,10 +179,15 @@ end
 
 function ClientNetwork:NotifyNetworkDisconnect()
     PEARL.debug("ClientNetwork:NotifyNetworkDisconnect")
-    _disconnection_notified = true
+
+    if not _notice then
+        return
+    end
+
+    _notice.shown = true
 
     -- Call the original non-hooked function to prevent any loops.
-    return _OnNetworkDisconnect(unpack(_disconnect_data))
+    return _OnNetworkDisconnect(unpack(_notice.args))
 end
 
 ----------------------------------
@@ -202,7 +226,8 @@ end
 
 function ClientNetwork:GetHostPerformance()
     -- For dedicated servers the first index is reserved for the "host" machine.
-    return (TheNet:GetClientTable() or {})[1].performance
+    local host = (TheNet:GetClientTable() or {})[1]
+    return host and host.performance
 end
 
 function ClientNetwork:HasSentCFD()
@@ -211,11 +236,11 @@ end
 
 --- @return string?
 function ClientNetwork:GetDisconnectReason()
-    return _disconnect_reason
+    return _notice and _notice.reason
 end
 
 function ClientNetwork:IsDisconnected()
-    return _disconnected or _disconnected_by_server or _force_disconnected
+    return _cause ~= nil
 end
 
 function ClientNetwork:JoinedFirstTime()
@@ -244,7 +269,7 @@ function ClientNetwork:OnTimeout()
     PEARL.info("ClientNetwork:OnTimeout")
     self:CancelTimeout()
 
-    if _connection_allowed then
+    if _allowed then
         return
     end
 
@@ -262,13 +287,12 @@ function ClientNetwork:OnConnectionAllowed(data)
     PEARL.info("ClientNetwork:OnConnectionAllowed", data)
     self:CancelTimeout()
 
-    _connection_output_data = data
-
-    if self:IsDisconnected() or _connection_allowed then
+    if self:IsDisconnected() or _allowed then
         return -- Server already responded - Ignore
     end
 
-    _connection_allowed = true
+    _allowed = true
+    _connection_output_data = data or {}
     PEARL.EventProcessor:HandleEvent("connection_allowed", data)
 
     -- If the connection is allowed, remove the deferant
@@ -288,51 +312,55 @@ PEARL.AddFrontEndPostInit(function(fe)
         ClientNetwork:SendCFDToServer()
     end
 
-    if table.empty(_disconnect_data) == false then
+    if _notice and not _notice.shown then
         return ClientNetwork:NotifyNetworkDisconnect()
     end
 end)
 
 PEARL.AddUserDataFunctionPreCall("Disconnect", function()
-    _disconnected = true
+    -- Don't overwrite a more specific cause.
+    _cause = _cause or CAUSE.GAME
 end, TheNet)
 
 -- Also try to let the server known why we have been disconnected.
 -- In the tick this is being called, we should be able to still send some rpcs
--- if the server didn't kick our connetion already.
+-- if the server didn't kick our connection already.
 PEARL.OverrideGlobalVariable("OnNetworkDisconnect", function(reason, should_reset, immediate, ...)
     PEARL.debug("ClientNetwork: OnNetworkDisconnect")
     ClientNetwork:CancelTimeout()
 
-    -- We have already showed a disconnection popup to the user
-    -- Show only the first one.
-    if _disconnection_notified then
-        local old_reason_priority = tonumber(DISCONNECT_REASON_PRIORITIES[_disconnect_reason]) or 0
-        local new_reason_priority = tonumber(DISCONNECT_REASON_PRIORITIES[reason]) or 0
-        if old_reason_priority >= new_reason_priority then
-            PEARL.debug("Already disconnected!")
-            return false
+    -- Show only the first disconnection popup.
+    if not SetNotice(reason, should_reset, immediate, ...) then
+        PEARL.debug("Already disconnected!")
+
+        -- An immediate request can't wait for the FE, show the pending one now.
+        if immediate and (_notice and not _notice.shown) then
+            _notice.args[3] = immediate
+            ClientNetwork:NotifyNetworkDisconnect()
         end
+
+        return false
     end
 
     --- Only notify the server if he isn't the cause.
-    if not _disconnected_by_server then
+    if _cause ~= CAUSE.SERVER then
         OnSelfDisconnected(reason)
     end
 
-    _disconnect_reason = reason
-    _disconnect_data = {reason, should_reset, immediate, ...}
+    local result
 
     -- If we have FE already loaded, there is nothing to wait for.
     -- Or if the restart should be immediate in which case we do not touch the FE at all.
     if (TheFrontEnd ~= nil or immediate) then
-        ClientNetwork:NotifyNetworkDisconnect()
+        result = ClientNetwork:NotifyNetworkDisconnect()
     else
-        PEARL.debug("Deffering OnNetworkDisconnect until FE is ready...")
+        PEARL.debug("Deferring OnNetworkDisconnect until FE is ready...")
     end
 
     -- Call this after the potential popup is shown, so it can manage it.
     PEARL.EventProcessor:HandleEvent("connection_closed", reason)
+
+    return result
 end)
 
 PEARL.OverrideUserdataFnReturn(TheNet, "GetServerMaxPlayers", function()
@@ -355,7 +383,7 @@ PEARL.RegisterRawServerRPC("ConnectionFilterData")
 -- Game Instance Parameters
 ----------------------------------
 
--- Make the "waiting_for_response" flag persistent between instances,
+-- Make the "cfd_sent" flag persistent between instances,
 -- in case the server restarts when someone just connects to it.
 ClientNetwork:SetCFDSent(PEARL.GameInstParams:GetModParam("cfd_sent"))
 
